@@ -125,7 +125,9 @@ public class CallListener extends NotificationListenerService {
         long now = System.currentTimeMillis();
         cleanup(now);
         Long prev = handled.get(sbn.getKey());
-        if (prev != null && now - prev < 45_000) return;
+        // نفس المكالمة: نعيد الرفض إذا بعدها ترن (بعد 3 ثواني)، بس ما نكرر السجل
+        boolean repeat = prev != null && now - prev < 30_000;
+        if (repeat && now - prev < 3_000) return;
 
         String caller = title.isEmpty() ? "غير معروف" : title;
         String type = (textLow.contains("video") || text.contains("فيديو")) ? "فيديو" : "صوتية";
@@ -134,6 +136,7 @@ public class CallListener extends NotificationListenerService {
         if (!Store.appSelected(this, pkg)) { Store.addDiag(this, diagHead + "\n← هذا الواتساب مو مختار"); return; }
 
         if (Store.isException(this, caller)) {
+            if (repeat) return;
             handled.put(sbn.getKey(), now);
             Store.addLog(this, caller, type, "allowed");
             Store.addDiag(this, diagHead + "\n← مستثنى، خليته يمر");
@@ -149,16 +152,24 @@ public class CallListener extends NotificationListenerService {
         try {
             decline.send();
             handled.put(sbn.getKey(), now);
-            Store.addLog(this, caller, type, "rejected");
-            Store.addDiag(this, diagHead + "\n← ✅ انرفضت");
+            if (!repeat) {
+                Store.addLog(this, caller, type, "rejected");
+                Store.addDiag(this, diagHead + "\n← ✅ انرفضت");
+            }
         } catch (PendingIntent.CanceledException e) {
             Store.addDiag(this, diagHead + "\n← ❌ فشل الرفض: " + e.getMessage());
         }
     }
 
+    /** المكالمة خلصت والإشعار انشال → المكالمة الجاية تنعامل كمكالمة جديدة */
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn) {
+        if (sbn != null && Store.isWhatsApp(sbn.getPackageName())) handled.remove(sbn.getKey());
+    }
+
     private void cleanup(long now) {
         Iterator<Map.Entry<String, Long>> it = handled.entrySet().iterator();
-        while (it.hasNext()) if (now - it.next().getValue() > 120_000) it.remove();
+        while (it.hasNext()) if (now - it.next().getValue() > 60_000) it.remove();
     }
 
     static boolean hasAny(String s, String[] words) {
