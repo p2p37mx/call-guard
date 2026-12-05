@@ -1,0 +1,30 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.ali.callguard'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.ali.callguard'
+        minSdk 26
+        targetSdk 34
+        def rn = System.getenv('GITHUB_RUN_NUMBER')
+        versionCode rn ? rn.toInteger() : 1
+        versionName '1.' + (rn ?: '0')
+    }
+    signingConfigs {
+        main {
+            storeFile file('callguard.jks')
+            storePassword 'LCnQa6E9zUZ6q4'
+            keyAlias 'callguard'
+            keyPassword 'LCnQa6E9zUZ6q4'
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; signingConfig signingConfigs.main }
+        debug { signingConfig signingConfigs.main }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
