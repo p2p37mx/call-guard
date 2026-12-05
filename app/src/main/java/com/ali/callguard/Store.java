@@ -121,4 +121,48 @@ public class Store {
     }
 
     static void clearLog(Context c) { p(c).edit().putString(K_LOG, "[]").apply(); }
+
+    // ---------- اختيار تطبيقات الواتساب ----------
+    static final String WA = "com.whatsapp", WB = "com.whatsapp.w4b";
+    static final String K_APP_WA = "app_wa", K_APP_WB = "app_wb", K_CHOSEN = "apps_chosen";
+
+    static boolean isWhatsApp(String pkg) { return WA.equals(pkg) || WB.equals(pkg); }
+
+    static boolean appSelected(Context c, String pkg) {
+        if (WA.equals(pkg)) return p(c).getBoolean(K_APP_WA, true);
+        if (WB.equals(pkg)) return p(c).getBoolean(K_APP_WB, true);
+        return false;
+    }
+
+    static void setApps(Context c, boolean wa, boolean wb) {
+        p(c).edit().putBoolean(K_APP_WA, wa).putBoolean(K_APP_WB, wb).putBoolean(K_CHOSEN, true).apply();
+    }
+
+    static boolean appsChosen(Context c) { return p(c).getBoolean(K_CHOSEN, false); }
+
+    // ---------- التشخيص ----------
+    static final String K_DIAG = "diag", K_CONN = "last_conn";
+
+    static void addDiag(Context c, String line) {
+        try {
+            JSONArray old;
+            try { old = new JSONArray(p(c).getString(K_DIAG, "[]")); } catch (Exception e) { old = new JSONArray(); }
+            JSONArray now = new JSONArray();
+            JSONObject o = new JSONObject();
+            o.put("t", System.currentTimeMillis());
+            o.put("m", line);
+            now.put(o);
+            for (int i = 0; i < old.length() && i < 14; i++) now.put(old.get(i));
+            p(c).edit().putString(K_DIAG, now.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    static JSONArray diag(Context c) {
+        try { return new JSONArray(p(c).getString(K_DIAG, "[]")); } catch (Exception e) { return new JSONArray(); }
+    }
+
+    static void clearDiag(Context c) { p(c).edit().putString(K_DIAG, "[]").apply(); }
+
+    static void setLastConnected(Context c, long t) { p(c).edit().putLong(K_CONN, t).apply(); }
+    static long lastConnected(Context c) { return p(c).getLong(K_CONN, 0); }
 }

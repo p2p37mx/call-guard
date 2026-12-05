@@ -17,6 +17,9 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -41,7 +44,10 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
     static final int GREY = Color.parseColor("#6B7280");
     static final int BG = Color.parseColor("#F2F5F4");
 
-    LinearLayout root, exList, logList, warnBox;
+    LinearLayout root, exList, logList, warnBox, diagList;
+    CheckBox cbWa, cbWb;
+    boolean diagOpen = false;
+    Button diagToggle;
     Switch sw;
     TextView statusTxt;
     EditText exInput;
@@ -108,6 +114,28 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
         tip.setPadding(0, dp(10), 0, 0);
         c1.addView(tip);
 
+        // بطاقة اختيار الواتساب
+        LinearLayout ca = card();
+        ca.addView(text("على أي واتساب يشتغل؟", 18, Color.BLACK, true));
+        cbWa = new CheckBox(this);
+        cbWa.setText("واتساب العادي");
+        cbWa.setTextSize(16);
+        cbWb = new CheckBox(this);
+        cbWb.setText("واتساب الأعمال");
+        cbWb.setTextSize(16);
+        int[][] cst = {{android.R.attr.state_checked}, {}};
+        ColorStateList ctl = new ColorStateList(cst, new int[]{GREEN, GREY});
+        cbWa.setButtonTintList(ctl);
+        cbWb.setButtonTintList(ctl);
+        android.widget.CompoundButton.OnCheckedChangeListener appL = (v, on) -> {
+            if (updatingSwitch) return;
+            Store.setApps(this, cbWa.isChecked(), cbWb.isChecked());
+        };
+        cbWa.setOnCheckedChangeListener(appL);
+        cbWb.setOnCheckedChangeListener(appL);
+        ca.addView(cbWa);
+        ca.addView(cbWb);
+
         // بطاقة الاستثناءات
         LinearLayout c2 = card();
         c2.addView(text("قائمة الاستثناءات", 18, Color.BLACK, true));
@@ -151,6 +179,39 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
         logList.setOrientation(LinearLayout.VERTICAL);
         c3.addView(logList);
 
+        // بطاقة التحديث
+        LinearLayout cu = card();
+        LinearLayout ur = new LinearLayout(this);
+        ur.setOrientation(LinearLayout.HORIZONTAL);
+        ur.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout ucol = new LinearLayout(this);
+        ucol.setOrientation(LinearLayout.VERTICAL);
+        ucol.addView(text("التحديثات", 18, Color.BLACK, true));
+        ucol.addView(text("نسختك الحالية: " + Updater.currentVersion(this), 13, GREY, false));
+        ur.addView(ucol, new LinearLayout.LayoutParams(0, -2, 1));
+        Button upd = button("تحديث", GREEN);
+        upd.setOnClickListener(v -> new Updater(this).check());
+        ur.addView(upd);
+        cu.addView(ur);
+
+        // بطاقة التشخيص
+        LinearLayout cd = card();
+        LinearLayout dh = new LinearLayout(this);
+        dh.setOrientation(LinearLayout.HORIZONTAL);
+        dh.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout dcol = new LinearLayout(this);
+        dcol.setOrientation(LinearLayout.VERTICAL);
+        dcol.addView(text("التشخيص", 18, Color.BLACK, true));
+        dcol.addView(text("إذا مكالمة مرت وما انرفضت، انسخ هذا ودزه لـClaude", 12, GREY, false));
+        dh.addView(dcol, new LinearLayout.LayoutParams(0, -2, 1));
+        diagToggle = flat("عرض", GREEN);
+        diagToggle.setOnClickListener(v -> { diagOpen = !diagOpen; refreshDiag(); });
+        dh.addView(diagToggle);
+        cd.addView(dh);
+        diagList = new LinearLayout(this);
+        diagList.setOrientation(LinearLayout.VERTICAL);
+        cd.addView(diagList);
+
         // التطوير
         TextView dev = text("تطوير: علي حميد", 13, GREEN, true);
         dev.setGravity(Gravity.CENTER);
@@ -168,6 +229,74 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
         refreshStatus();
         refreshExceptions();
         refreshLog();
+        refreshApps();
+        refreshDiag();
+    }
+
+    void refreshApps() {
+        updatingSwitch = true;
+        cbWa.setChecked(Store.appSelected(this, Store.WA));
+        cbWb.setChecked(Store.appSelected(this, Store.WB));
+        updatingSwitch = false;
+    }
+
+    void refreshDiag() {
+        diagList.removeAllViews();
+        diagToggle.setText(diagOpen ? "إخفاء" : "عرض");
+        if (!diagOpen) return;
+        long conn = Store.lastConnected(this);
+        SimpleDateFormat f = new SimpleDateFormat("hh:mm:ss a  yyyy/MM/dd", new Locale("ar", "IQ"));
+        StringBuilder all = new StringBuilder();
+        all.append("نسخة ").append(Updater.currentVersion(this))
+                .append(" • الصلاحية: ").append(hasListenerAccess() ? "مفعلة" : "مو مفعلة")
+                .append(" • التشغيل: ").append(Store.isOn(this) ? "شغال" : "طافي")
+                .append("\nآخر اتصال للخدمة: ").append(conn == 0 ? "ولا مرة" : f.format(new Date(conn)))
+                .append("\nأندرويد ").append(android.os.Build.VERSION.RELEASE).append(" • ").append(android.os.Build.MODEL);
+        JSONArray d = Store.diag(this);
+        if (d.length() == 0) all.append("\n\nبعد ما وصل أي إشعار مكالمة واتساب.");
+        for (int i = 0; i < d.length(); i++) {
+            JSONObject o = d.optJSONObject(i);
+            if (o == null) continue;
+            all.append("\n\n— ").append(f.format(new Date(o.optLong("t")))).append(" —\n").append(o.optString("m"));
+        }
+        final String txt = all.toString();
+        TextView tv = text(txt, 12, Color.DKGRAY, false);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(10), dp(10), dp(10), dp(10));
+        tv.setBackground(round(Color.parseColor("#F5F5F5"), 8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(8);
+        diagList.addView(tv, lp);
+        LinearLayout br = new LinearLayout(this);
+        br.setOrientation(LinearLayout.HORIZONTAL);
+        Button copy = button("نسخ", GREEN);
+        copy.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("diag", txt));
+            toast("انّسخ ✅");
+        });
+        br.addView(copy);
+        Button clr = flat("مسح", RED);
+        clr.setOnClickListener(v -> Store.clearDiag(this));
+        br.addView(clr);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(-2, -2);
+        lp2.topMargin = dp(8);
+        diagList.addView(br, lp2);
+    }
+
+    void askAppsFirstTime() {
+        if (Store.appsChosen(this)) return;
+        boolean[] sel = {true, true};
+        new AlertDialog.Builder(this)
+                .setTitle("اختار الواتساب")
+                .setMultiChoiceItems(new String[]{"واتساب العادي", "واتساب الأعمال"}, sel,
+                        (d, which, on) -> sel[which] = on)
+                .setCancelable(false)
+                .setPositiveButton("حفظ", (d, w) -> {
+                    Store.setApps(this, sel[0], sel[1]);
+                    refreshApps();
+                })
+                .show();
     }
 
     void refreshStatus() {
@@ -315,6 +444,7 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
             catch (Exception ignored) { }
         }
         refreshAll();
+        askAppsFirstTime();
     }
 
     @Override
@@ -329,6 +459,8 @@ public class MainActivity extends Activity implements SharedPreferences.OnShared
             if (Store.K_LOG.equals(key)) refreshLog();
             else if (Store.K_EX.equals(key)) { refreshExceptions(); refreshLog(); }
             else if (Store.K_ON.equals(key)) refreshStatus();
+            else if (Store.K_DIAG.equals(key)) refreshDiag();
+            else if (Store.K_APP_WA.equals(key) || Store.K_APP_WB.equals(key)) refreshApps();
         });
     }
 

@@ -3,6 +3,7 @@ package com.ali.callguard;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.os.Bundle;
+import android.os.Parcelable;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
@@ -11,93 +12,148 @@ import java.util.Iterator;
 import java.util.Map;
 
 /**
- * يقرا إشعارات الواتساب. أول ما تجي مكالمة واردة يضغط زر "رفض" تلقائياً،
- * إلا إذا المتصل موجود بقائمة الاستثناءات.
+ * يقرا إشعارات الواتساب. أول ما تجي مكالمة واردة (من أي أحد: محفوظ أو غريب)
+ * يرفضها تلقائياً، إلا إذا المتصل موجود بقائمة الاستثناءات.
  */
 public class CallListener extends NotificationListenerService {
 
-    static final String[] PKGS = {"com.whatsapp", "com.whatsapp.w4b"};
-
     static final String[] DECLINE_WORDS = {
-            "decline", "reject", "ignore", "dismiss",
-            "رفض", "تجاهل", "رد برفض", "reddet", "rechazar", "refuser"
+            "decline", "reject", "ignore",
+            "رفض", "تجاهل", "reddet", "rechazar", "refuser"
     };
     static final String[] ANSWER_WORDS = {
-            "answer", "accept", "رد", "إجابة", "اجابة", "قبول", "الرد"
+            "answer", "accept", "رد", "إجابة", "اجابة", "قبول", "الرد", "join", "انضمام"
     };
     static final String[] HANGUP_WORDS = {
-            "hang up", "end", "إنهاء", "انهاء", "إغلاق", "اغلاق", "speaker", "mute", "كتم", "مكبر"
+            "hang up", "end call", "إنهاء", "انهاء", "speaker", "mute", "كتم", "مكبر", "سماعة"
     };
 
-    /** حتى ما نتعامل ويا نفس المكالمة أكثر من مرة (الواتساب يحدّث الإشعار) */
+    static final String[] CALLBACK_WORDS = {
+            "call back", "callback", "message", "معاودة", "رسالة", "اتصال", "reply", "mark"
+    };
+
+    // ثوابت CallStyle الخاصة بأندرويد 12+ (نكتبها كنص حتى تشتغل على كل الإصدارات)
+    static final String EXTRA_CALL_TYPE = "android.callType";
+    static final String EXTRA_DECLINE = "android.declineIntent";
+    static final int CALL_INCOMING = 1, CALL_ONGOING = 2, CALL_SCREENING = 3;
+
     private final Map<String, Long> handled = new HashMap<>();
 
     @Override
+    public void onListenerConnected() {
+        Store.setLastConnected(this, System.currentTimeMillis());
+    }
+
+    @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
-        try { handle(sbn); } catch (Throwable ignored) { }
+        try { handle(sbn); } catch (Throwable t) {
+            Store.addDiag(this, "خطأ: " + t);
+        }
     }
 
     private void handle(StatusBarNotification sbn) {
-        if (!isWhatsApp(sbn.getPackageName())) return;
-        Notification n = sbn.getNotification();
-        if (n == null || n.actions == null || n.actions.length == 0) return;
+        String pkg = sbn.getPackageName();
+        if (!Store.isWhatsApp(pkg)) return;
 
-        Bundle ex = n.extras;
-        String title = str(ex == null ? null : ex.getCharSequence(Notification.EXTRA_TITLE));
-        String text = str(ex == null ? null : ex.getCharSequence(Notification.EXTRA_TEXT));
+        Notification n = sbn.getNotification();
+        if (n == null) return;
+        Bundle ex = n.extras == null ? new Bundle() : n.extras;
+
+        String title = str(ex.getCharSequence(Notification.EXTRA_TITLE));
+        String text = str(ex.getCharSequence(Notification.EXTRA_TEXT));
         String textLow = text.toLowerCase();
+        String channel = n.getChannelId() == null ? "" : n.getChannelId().toLowerCase();
+        int callType = ex.getInt(EXTRA_CALL_TYPE, 0);
+        PendingIntent declineExtra = null;
+        Parcelable pd = ex.getParcelable(EXTRA_DECLINE);
+        if (pd instanceof PendingIntent) declineExtra = (PendingIntent) pd;
+
+        Notification.Action[] actions = n.actions == null ? new Notification.Action[0] : n.actions;
 
         boolean incomingText = textLow.contains("incoming") || text.contains("وارد");
-        boolean isCall = Notification.CATEGORY_CALL.equals(n.category) || incomingText;
+        boolean callChannel = channel.contains("call") || channel.contains("voip");
+        boolean isCall = Notification.CATEGORY_CALL.equals(n.category)
+                || callType != 0 || incomingText || callChannel;
         if (!isCall) return;
 
-        // مكالمة جارية (فيها زر إنهاء) → نتركها
-        for (Notification.Action a : n.actions) {
-            if (a != null && a.title != null && hasAny(a.title.toString(), HANGUP_WORDS)
-                    && !hasAny(a.title.toString(), DECLINE_WORDS)) {
-                return;
+        // مكالمة فائتة → لا نلمسها أبداً (حتى ما نضغط "معاودة الاتصال" بالغلط)
+        if ("missed_call".equals(n.category) || textLow.contains("missed") || text.contains("فائت")
+                || text.contains("لم يتم الرد")) return;
+        boolean strongCall = Notification.CATEGORY_CALL.equals(n.category)
+                || callType == CALL_INCOMING || incomingText;
+
+        // ---- تشخيص: نسجل كل إشعار مكالمة يوصل ----
+        StringBuilder acts = new StringBuilder();
+        for (Notification.Action a : actions) {
+            if (a != null && a.title != null) { if (acts.length() > 0) acts.append(" | "); acts.append(a.title); }
+        }
+        String diagHead = (pkg.endsWith("w4b") ? "أعمال" : "عادي")
+                + " • cat=" + n.category + " • type=" + callType + " • ch=" + channel
+                + "\nالعنوان: " + title + "\nالنص: " + text
+                + "\nالأزرار: " + acts + (declineExtra != null ? " • [declineIntent]" : "");
+
+        // ---- مكالمة جارية أو صادرة؟ نتركها ----
+        boolean ongoing = callType == CALL_ONGOING;
+        if (!ongoing && callType != CALL_INCOMING && declineExtra == null) {
+            for (Notification.Action a : actions) {
+                if (a != null && a.title != null && hasAny(a.title.toString(), HANGUP_WORDS)
+                        && !hasAny(a.title.toString(), DECLINE_WORDS)) { ongoing = true; break; }
+            }
+        }
+        if (ongoing) return;
+
+        // ---- نلگه زر الرفض ----
+        PendingIntent decline = declineExtra;
+        if (decline == null) {
+            for (Notification.Action a : actions) {
+                if (a != null && a.title != null && a.actionIntent != null
+                        && hasAny(a.title.toString(), DECLINE_WORDS)) { decline = a.actionIntent; break; }
+            }
+        }
+        boolean hasCallback = false;
+        for (Notification.Action a : actions)
+            if (a != null && a.title != null && hasAny(a.title.toString(), CALLBACK_WORDS)) hasCallback = true;
+        if (decline == null && strongCall && !hasCallback && actions.length == 2) {
+            // احتياط: الزر اللي مو "رد"
+            for (Notification.Action a : actions) {
+                if (a != null && a.title != null && a.actionIntent != null
+                        && !hasAny(a.title.toString(), ANSWER_WORDS)) { decline = a.actionIntent; break; }
             }
         }
 
-        Notification.Action decline = findDecline(n.actions, incomingText);
-        if (decline == null || decline.actionIntent == null) return;
-
-        // منع التكرار
+        // منع التكرار (الواتساب يحدّث نفس الإشعار)
         long now = System.currentTimeMillis();
         cleanup(now);
         Long prev = handled.get(sbn.getKey());
         if (prev != null && now - prev < 45_000) return;
-        handled.put(sbn.getKey(), now);
 
-        String type = (textLow.contains("video") || text.contains("فيديو")) ? "فيديو" : "صوتية";
         String caller = title.isEmpty() ? "غير معروف" : title;
+        String type = (textLow.contains("video") || text.contains("فيديو")) ? "فيديو" : "صوتية";
 
-        if (!Store.isOn(this)) return;
+        if (!Store.isOn(this)) { Store.addDiag(this, diagHead + "\n← طافي، ما سوّيت شي"); return; }
+        if (!Store.appSelected(this, pkg)) { Store.addDiag(this, diagHead + "\n← هذا الواتساب مو مختار"); return; }
 
         if (Store.isException(this, caller)) {
+            handled.put(sbn.getKey(), now);
             Store.addLog(this, caller, type, "allowed");
+            Store.addDiag(this, diagHead + "\n← مستثنى، خليته يمر");
+            return;
+        }
+
+        if (!strongCall && declineExtra == null && decline == null) return;
+        if (decline == null) {
+            Store.addDiag(this, diagHead + "\n← ❌ ما لگيت زر الرفض");
             return;
         }
 
         try {
-            decline.actionIntent.send();
+            decline.send();
+            handled.put(sbn.getKey(), now);
             Store.addLog(this, caller, type, "rejected");
+            Store.addDiag(this, diagHead + "\n← ✅ انرفضت");
         } catch (PendingIntent.CanceledException e) {
-            handled.remove(sbn.getKey());
+            Store.addDiag(this, diagHead + "\n← ❌ فشل الرفض: " + e.getMessage());
         }
-    }
-
-    private Notification.Action findDecline(Notification.Action[] actions, boolean incomingText) {
-        for (Notification.Action a : actions) {
-            if (a != null && a.title != null && hasAny(a.title.toString(), DECLINE_WORDS)) return a;
-        }
-        // احتياط: إذا مكالمة واردة واضحة بس الزر بلغة ثانية → الزر اللي مو "رد"
-        if (incomingText && actions.length == 2) {
-            for (Notification.Action a : actions) {
-                if (a != null && a.title != null && !hasAny(a.title.toString(), ANSWER_WORDS)) return a;
-            }
-        }
-        return null;
     }
 
     private void cleanup(long now) {
@@ -105,17 +161,11 @@ public class CallListener extends NotificationListenerService {
         while (it.hasNext()) if (now - it.next().getValue() > 120_000) it.remove();
     }
 
-    static boolean isWhatsApp(String pkg) {
-        for (String p : PKGS) if (p.equals(pkg)) return true;
-        return false;
-    }
-
     static boolean hasAny(String s, String[] words) {
         String low = s.toLowerCase().trim();
         for (String w : words) {
-            if (w.equals("رد") || w.equals("end")) { // كلمات قصيرة: لازم تطابق كاملة
-                if (low.equals(w)) return true;
-            } else if (low.contains(w)) return true;
+            if (w.equals("رد")) { if (low.equals(w)) return true; }
+            else if (low.contains(w)) return true;
         }
         return false;
     }
